@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect } from "react";
+import { useState, useEffect, useCallback } from "react";
 import Image from "next/image";
 import Link from "next/link";
 import {
@@ -32,6 +32,7 @@ export default function AdminPage() {
   const [password, setPassword] = useState("");
   const [authMode, setAuthMode] = useState<"password" | "magic_link">("password");
   const [magicLinkSent, setMagicLinkSent] = useState(false);
+  const [resetEmailSent, setResetEmailSent] = useState(false);
   const [loginError, setLoginError] = useState("");
   const [activeTab, setActiveTab] = useState<"projects" | "resume" | "profile" | "skills" | "intercom">("projects");
   
@@ -55,48 +56,130 @@ export default function AdminPage() {
   const [founderReply, setFounderReply] = useState("");
   const [sendingReply, setSendingReply] = useState(false);
 
-  useEffect(() => {
-    checkAuth();
+  const notify = useCallback((type: "success" | "error", text: string) => {
+    setStatusMessage({ type, text });
+    setTimeout(() => setStatusMessage(null), 5000);
   }, []);
 
-  const checkAuth = async () => {
+  const loadContent = useCallback(async () => {
+    setLoading(true);
     try {
-      // 1. Check local session cookie first
-      const res = await fetch("/api/admin/auth");
-      const data = await res.json();
-      if (data.isAuthenticated) {
-        setIsAuthenticated(true);
-        setAdminUser(data.user || null);
-        loadContent();
-        return;
-      }
-
-      // 2. If client has an active Supabase session, sync it to the session cookie
-      if (isSupabaseConfigured && supabase) {
-        const { data: sessionData } = await supabase.auth.getSession();
-        if (sessionData.session?.access_token && sessionData.session.user?.email) {
-          const syncRes = await fetch("/api/admin/auth", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              accessToken: sessionData.session.access_token,
-              email: sessionData.session.user.email,
-            }),
-          });
-          if (syncRes.ok) {
-            const syncData = await syncRes.json();
-            setIsAuthenticated(true);
-            setAdminUser(syncData.user || null);
-            loadContent();
-            return;
-          }
+      const res = await fetch("/api/admin/content");
+      if (res.ok) {
+        const data = await res.json();
+        setProjects(data.projects || []);
+        setProfile(data.profile || null);
+        setSkillsMatrix(data.skillsMatrix || null);
+        setIsGitHubConfigured(data.isGitHubConfigured);
+        if (data.projects?.length > 0) {
+          setSelectedProjectId((prev) => prev || data.projects[0].id);
         }
       }
-
-      setIsAuthenticated(false);
     } catch {
-      setIsAuthenticated(false);
+      notify("error", "Failed to load content");
+    } finally {
+      setLoading(false);
     }
+  }, [notify]);
+
+  useEffect(() => {
+    const checkAuth = async () => {
+      try {
+        // 1. Check local session cookie first
+        const res = await fetch("/api/admin/auth");
+        const data = await res.json();
+        if (data.isAuthenticated) {
+          setIsAuthenticated(true);
+          setAdminUser(data.user || null);
+          loadContent();
+          return;
+        }
+
+        // 2. If client has an active Supabase session, sync it to the session cookie
+        if (isSupabaseConfigured && supabase) {
+          const { data: sessionData } = await supabase.auth.getSession();
+          if (sessionData.session?.access_token && sessionData.session.user?.email) {
+            const syncRes = await fetch("/api/admin/auth", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                accessToken: sessionData.session.access_token,
+                email: sessionData.session.user.email,
+              }),
+            });
+            if (syncRes.ok) {
+              const syncData = await syncRes.json();
+              setIsAuthenticated(true);
+              setAdminUser(syncData.user || null);
+              loadContent();
+              return;
+            }
+          }
+        }
+
+        setIsAuthenticated(false);
+      } catch {
+        setIsAuthenticated(false);
+      }
+    };
+
+    void (async () => {
+      await checkAuth();
+      if (typeof window !== "undefined") {
+        const sp = new URLSearchParams(window.location.search);
+        const hp = new URLSearchParams(window.location.hash.replace(/^#/, ""));
+        const cbErr =
+          sp.get("error_description") || sp.get("error") || hp.get("error_description") || hp.get("error");
+        if (cbErr) {
+          setLoginError(decodeURIComponent(cbErr.replace(/\+/g, " ")));
+          window.history.replaceState(null, "", window.location.pathname);
+        }
+      }
+    })();
+    if (!isSupabaseConfigured || !supabase) return;
+    const { data } = supabase.auth.onAuthStateChange((event) => {
+      if (event === "SIGNED_IN") {
+        void checkAuth();
+      }
+    });
+    return () => data.subscription.unsubscribe();
+  }, [loadContent]);
+
+  const handleGoogleLogin = async () => {
+    if (!isSupabaseConfigured || !supabase) {
+      setLoginError("Supabase is not configured. Please set NEXT_PUBLIC_SUPABASE_URL and NEXT_PUBLIC_SUPABASE_ANON_KEY.");
+      return;
+    }
+    setLoginError("");
+    setLoading(true);
+    const { error } = await supabase.auth.signInWithOAuth({
+      provider: "google",
+      options: { redirectTo: window.location.origin + "/admin" },
+    });
+    if (error) {
+      setLoginError(error.message);
+      setLoading(false);
+    }
+  };
+
+  const handlePasswordReset = async () => {
+    if (!isSupabaseConfigured || !supabase) return;
+    if (!email.trim()) {
+      setLoginError("Enter your admin email above first.");
+      return;
+    }
+    setLoginError("");
+    setLoading(true);
+    const { error } = await supabase.auth.resetPasswordForEmail(email.trim(), {
+      redirectTo: window.location.origin + "/admin",
+    });
+    setLoading(false);
+    if (error) {
+      setLoginError(error.message);
+      return;
+    }
+    setResetEmailSent(true);
+    setMagicLinkSent(true);
   };
 
   const handleLogin = async (e: React.FormEvent) => {
@@ -178,32 +261,6 @@ export default function AdminPage() {
     setMagicLinkSent(false);
   };
 
-  const loadContent = async () => {
-    setLoading(true);
-    try {
-      const res = await fetch("/api/admin/content");
-      if (res.ok) {
-        const data = await res.json();
-        setProjects(data.projects || []);
-        setProfile(data.profile || null);
-        setSkillsMatrix(data.skillsMatrix || null);
-        setIsGitHubConfigured(data.isGitHubConfigured);
-        if (data.projects?.length > 0 && !selectedProjectId) {
-          setSelectedProjectId(data.projects[0].id);
-        }
-      }
-    } catch (e) {
-      notify("error", "Failed to load content");
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  const notify = (type: "success" | "error", text: string) => {
-    setStatusMessage({ type, text });
-    setTimeout(() => setStatusMessage(null), 5000);
-  };
-
   // Load Intercom conversations
   const loadConversations = async () => {
     if (!isSupabaseConfigured || !supabase) return;
@@ -224,7 +281,6 @@ export default function AdminPage() {
     }
   };
 
-  // Load chat messages when selected conversation changes
   useEffect(() => {
     if (activeTab === "intercom") {
       loadConversations();
@@ -469,6 +525,27 @@ export default function AdminPage() {
           </div>
 
           {/* Auth Method Selector */}
+          <div className="space-y-4 mb-5">
+            <button
+              type="button"
+              onClick={handleGoogleLogin}
+              disabled={loading}
+              className="w-full py-2.5 px-4 bg-white text-black hover:bg-zinc-100 font-mono text-xs font-semibold flex items-center justify-center gap-2.5 transition-all disabled:opacity-50 cursor-pointer"
+            >
+              <svg width="15" height="15" viewBox="0 0 24 24" aria-hidden="true">
+                <path fill="#4285F4" d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z" />
+                <path fill="#34A853" d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z" />
+                <path fill="#FBBC05" d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.06H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.94l2.85-2.22.81-.63z" />
+                <path fill="#EA4335" d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.06l3.66 2.84c.87-2.6 3.3-4.52 6.16-4.52z" />
+              </svg>
+              <span>Continue with Google</span>
+            </button>
+
+            <div className="flex items-center gap-3 font-mono text-[10px] text-zinc-500 uppercase">
+              <div className="h-px flex-1 bg-white/10" /> or with email <div className="h-px flex-1 bg-white/10" />
+            </div>
+          </div>
+
           <div className="flex items-center gap-2 mb-6 border-b border-white/10 pb-3 font-mono text-xs">
             <button
               type="button"
@@ -476,6 +553,7 @@ export default function AdminPage() {
                 setAuthMode("password");
                 setLoginError("");
                 setMagicLinkSent(false);
+                setResetEmailSent(false);
               }}
               className={`pb-1 transition-colors ${authMode === "password" ? "text-[#f6dc8c] border-b border-[#d9a648] font-medium" : "text-zinc-400 hover:text-white"}`}
             >
@@ -499,15 +577,16 @@ export default function AdminPage() {
               <div className="p-4 bg-emerald-950/40 border border-emerald-900/60 font-mono text-xs text-emerald-300 space-y-1">
                 <div className="font-semibold flex items-center gap-1.5">
                   <CheckCircle className="h-4 w-4" />
-                  <span>Magic Link Dispatched</span>
+                  <span>{resetEmailSent ? "Password Reset Dispatched" : "Magic Link Dispatched"}</span>
                 </div>
                 <p className="text-[11px] text-zinc-300">
-                  Check your inbox at <span className="text-white font-medium">{email}</span>. Click the link to complete authentication.
+                  Check your inbox at <span className="text-white font-medium">{email}</span>.{" "}
+                  {resetEmailSent ? "Click the reset link to set a new password." : "Click the link to complete authentication."}
                 </p>
               </div>
               <button
                 type="button"
-                onClick={() => setMagicLinkSent(false)}
+                onClick={() => { setMagicLinkSent(false); setResetEmailSent(false); }}
                 className="w-full glass-chip py-2 font-mono text-xs text-zinc-400 hover:text-white transition-colors"
               >
                 Back to Sign In
@@ -524,7 +603,7 @@ export default function AdminPage() {
                     type="email"
                     value={email}
                     onChange={(e) => setEmail(e.target.value)}
-                    placeholder="pacy@cruisehq.fun"
+                    placeholder="you@pacylabs.xyz"
                     className="w-full glass-input px-3.5 py-2.5 font-mono text-xs text-white placeholder-zinc-500 focus:border-[#d9a648] focus:outline-none"
                     autoFocus
                     required
@@ -535,9 +614,18 @@ export default function AdminPage() {
 
               {authMode === "password" && (
                 <div>
-                  <label className="block font-mono text-xs text-zinc-300 mb-1.5">
-                    Password
-                  </label>
+                  <div className="flex items-center justify-between mb-1.5">
+                    <label className="block font-mono text-xs text-zinc-300">
+                      Password
+                    </label>
+                    <button
+                      type="button"
+                      onClick={handlePasswordReset}
+                      className="font-mono text-[11px] text-[#d9a648] hover:text-[#f6dc8c] cursor-pointer"
+                    >
+                      Forgot password?
+                    </button>
+                  </div>
                   <div className="relative">
                     <input
                       type="password"

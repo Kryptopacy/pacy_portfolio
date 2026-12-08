@@ -1,7 +1,7 @@
 import { createClient } from "@supabase/supabase-js";
 
 export function getAdminEmails(): string[] {
-  const envEmails = process.env.ADMIN_EMAILS || process.env.ADMIN_EMAIL || "pacy@cruisehq.fun";
+  const envEmails = process.env.ADMIN_EMAILS || process.env.ADMIN_EMAIL || "pacy@cruisehq.fun,kryptopacy@gmail.com";
   return envEmails
     .split(",")
     .map((e) => e.trim().toLowerCase())
@@ -20,8 +20,12 @@ export function isEmailWhitelisted(email: string | null | undefined): boolean {
 export async function verifyAuthToken(token: string | undefined): Promise<{ id: string; email?: string } | null> {
   if (!token) return null;
 
-  const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
-  const supabaseAnonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
+  const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || process.env.SUPABASE_URL;
+  const supabaseAnonKey =
+    process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY ||
+    process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY ||
+    process.env.SUPABASE_ANON_KEY ||
+    process.env.SUPABASE_PUBLISHABLE_KEY;
 
   if (!supabaseUrl || !supabaseAnonKey) {
     console.warn("Supabase credentials missing during token verification.");
